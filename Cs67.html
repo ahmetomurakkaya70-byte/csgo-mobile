@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>CS:GO Mobile Acode High Graphics</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #16191e; user-select: none; touch-action: none; font-family: 'Arial', sans-serif;}
+        canvas { display: block; width: 100vw; height: 100vh; }
+        
+        /* CS:GO Yeşil Nişangah */
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 12px; height: 12px;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 10;
+        }
+        #crosshair::before, #crosshair::after { content: ''; position: absolute; background: #00ff00; box-shadow: 0 0 4px #00ff00; }
+        #crosshair::before { top: 5px; left: -4px; width: 20px; height: 2px; }
+        #crosshair::after { top: -4px; left: 5px; width: 2px; height: 20px; }
+
+        /* Üst Skor Tablosu */
+        #score-ui {
+            position: absolute; top: 15px; left: 50%; transform: translateX(-50%);
+            color: #fff; font-weight: bold; font-size: 20px; background: rgba(0,0,0,0.5);
+            padding: 8px 20px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); pointer-events: none; z-index: 10;
+        }
+
+        /* Klasik CS:GO Alt HUD */
+        #hud-bottom {
+            position: absolute; bottom: 15px; width: 100%; display: flex; justify-content: space-between; padding: 0 30px; box-sizing: border-box; pointer-events: none; z-index: 10;
+        }
+        .hud-box {
+            background: rgba(0, 0, 0, 0.6); color: #fff; padding: 10px 25px; border-radius: 5px; font-size: 22px; font-weight: bold; border-left: 4px solid #de9b52;
+        }
+        .hp-box { border-left-color: #ff3333; }
+
+        /* MOBIL JOYSTICK */
+        #joystick-zone {
+            position: absolute; bottom: 120px; left: 40px; width: 100px; height: 100px;
+            background: rgba(255, 255, 255, 0.08); border: 2px solid rgba(255, 255, 255, 0.2); border-radius: 50%; z-index: 20; touch-action: none;
+        }
+        #joystick-stick {
+            position: absolute; top: 30px; left: 30px; width: 40px; height: 40px; background: rgba(255, 255, 255, 0.4); border-radius: 50%; pointer-events: none;
+        }
+
+        /* SAĞ SİLAH SEÇİM MENÜSÜ */
+        #weapon-select {
+            position: absolute; right: 20px; top: 40%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 12px; z-index: 30;
+        }
+        .wpn-btn {
+            background: rgba(0, 0, 0, 0.7); color: #ccc; border: 1px solid rgba(255,255,255,0.2); padding: 12px; border-radius: 6px; font-weight: bold; font-size: 14px; cursor: pointer; transition: 0.2s;
+        }
+        .wpn-btn.active { background: #de9b52; color: #000; border-color: #fff; box-shadow: 0 0 10px #de9b52; }
+
+        /* Hasar Alınca Ekran Kızarması */
+        #damage-flash {
+            position: absolute; top:0; left:0; width:100vw; height:100vh; background: red; opacity: 0; pointer-events: none; z-index: 5; transition: opacity 0.1s ease-out;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="damage-flash"></div>
+    <div id="crosshair"></div>
+    <div id="score-ui">LEŞ: <span id="score">0</span></div>
+    
+    <div id="hud-bottom">
+        <div class="hud-box hp-box">+ <span id="hp-val">100</span></div>
+        <div class="hud-box">AMMO: <span id="ammo-val">30</span>/<span id="reserve-val">90</span></div>
+    </div>
+    
+    <div id="weapon-select">
+        <button id="btn-knife" class="wpn-btn" onclick="selectWeapon('knife')">1. BIÇAK</button>
+        <button id="btn-ak47" class="wpn-btn active" onclick="selectWeapon('ak47')">2. AK-47</button>
+        <button id="btn-awp" class="wpn-btn" onclick="selectWeapon('awp')">3. AWP</button>
+    </div>
+
+    <div id="joystick-zone">
+        <div id="joystick-stick"></div>
+    </div>
+
+    <script>
+        // --- HASSASİYET VE DÖNÜŞ KONTROLÜ ---
+        const SENSITIVITY = 0.0025; 
+
+        // --- SİLAH ÖZELLİKLERİ ---
+        const weapons = {
+            knife: { name: "knife", ammo: 1, maxAmmo: 1, reserve: 1, range: 3, damage: 100, recoil: 0.05, size: [0.04, 0.04, 0.4], color: 0x555555 },
+            ak47:  { name: "ak47",  ammo: 30, maxAmmo: 30, reserve: 90, range: 50, damage: 34, recoil: 0.14, size: [0.08, 0.12, 0.7], color: 0x22252a },
+            awp:   { name: "awp",   ammo: 10, maxAmmo: 10, reserve: 30, range: 150, damage: 100, recoil: 0.3, size: [0.07, 0.14, 1.1], color: 0x1e3322 }
+        };
+        let currentWpn = weapons.ak47;
+        let isReloading = false;
+        let playerHP = 100;
+        let score = 0;
+
+        // --- SAHNE VE SİS AYARI ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xb5c4d0);
+        scene.fog = new THREE.FogExp2(0xb5c4d0, 0.015);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 1.7, 0); 
+
+        // --- HIGH GRAPHICS RENDERER (Yumuşak Gölgeler Aktif) ---
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); 
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Ultra pürüzsüz gölge filtresi
+        document.body.appendChild(renderer.domElement);
+
+        // --- IŞIKLANDIRMA VE ULTRA GÖLGE AYARLARI ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.2);
+        sunLight.position.set(30, 50, 20);
+        sunLight.castShadow = true;
+
+        // Gölge Çözünürlüğü (2048px Netlik)
+        sunLight.shadow.mapSize.width = 2048; 
+        sunLight.shadow.mapSize.height = 2048;
+
+        // Uzaklık ve Kırpma İnce Ayarları
+        sunLight.shadow.camera.near = 0.5;
+        sunLight.shadow.camera.far = 150;
+        const d = 40; 
+        sunLight.shadow.camera.left = -d;
+        sunLight.shadow.camera.right = d;
+        sunLight.shadow.camera.top = d;
+        sunLight.shadow.camera.bottom = -d;
+        sunLight.shadow.bias = -0.0005; // Çizgisel gölge titremelerini engeller
+        scene.add(sunLight);
+
+        // --- HARİTA VE YÜKSEK KALİTELİ MATERYALLER ---
+        const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(300, 300),
+            new THREE.MeshStandardMaterial({ color: 0xbfa38a, roughness: 0.8 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true; 
+        scene.add(floor);
+
+        const boxGeo = new THREE.BoxGeometry(3, 3, 3);
+        const boxMat = new THREE.MeshStandardMaterial({ color: 0xcd853f, roughness: 0.6 });
+        for(let i=0; i<12; i++){
+            const box = new THREE.Mesh(boxGeo, boxMat);
+            box.position.set((Math.random()-0.5)*80, 1.5, (Math.random()-0.5)*80 - 15);
+            box.castShadow = true;    
+            box.receiveShadow = true; 
+            scene.add(box);
+        }
+
+        // --- 3D SİLAH MODELİ YAPICI ---
+        let gunGroup = new THREE.Group();
+        scene.add(gunGroup);
+
+        function buildGunMesh(wpn) {
+            while(gunGroup.children.length > 0){ gunGroup.remove(gunGroup.children[0]); }
+            
+            const wpnMat = new THREE.MeshStandardMaterial({ color: wpn.color, roughness: 0.5 });
+            const body = new THREE.Mesh(new THREE.BoxGeometry(wpn.size[0], wpn.size[1], wpn.size[2]), wpnMat);
+            body.castShadow = true;
+            gunGroup.add(body);
+
+            if(wpn.name !== "knife") {
+                const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.5), wpnMat);
+                barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.03, -wpn.size[2]/2 - 0.2);
+                gunGroup.add(barrel);
+
+                const mag = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.22, 0.1), wpnMat);
+                mag.position.set(0, -0.15, -0.05);
+                gunGroup.add(mag);
+            }
+        }
+        buildGunMesh(currentWpn);
+
+        window.selectWeapon = function(type) {
+            if(isReloading) return;
+            currentWpn = weapons[type];
+            buildGunMesh(currentWpn);
+            
+            document.getElementById('ammo-val').innerText = currentWpn.name === "knife" ? "∞" : currentWpn.ammo;
+            document.getElementById('reserve-val').innerText = currentWpn.name === "knife" ? "∞" : currentWpn.reserve;
+
+            document.querySelectorAll('.wpn-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btn-' + type).classList.add('active');
+        }
+
+        document.getElementById('weapon-select').addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+
+        // --- DÜŞMAN BOTLARI (STANDART MATERYAL GÖLGELİ) ---
+        const enemies = [];
+        const clothesMat = new THREE.MeshStandardMaterial({ color: 0x445e3d, roughness: 0.7 }); 
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xffcc99, roughness: 0.6 });    
+        const pantsMat = new THREE.MeshStandardMaterial({ color: 0x2e3b4e, roughness: 0.7 });   
+
+        function spawnZombieEnemy() {
+            const human = new THREE.Group();
+            human.userData = { hp: 100, speed: 2.3 };
+
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.4), clothesMat);
+            torso.position.y = 1.15; torso.castShadow = true; torso.receiveShadow = true; human.add(torso);
+
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.22), skinMat);
+            head.position.y = 1.75; head.castShadow = true; head.receiveShadow = true; human.add(head);
+
+            const armGeo = new THREE.BoxGeometry(0.18, 0.7, 0.18);
+            const leftArm = new THREE.Mesh(armGeo, clothesMat);
+            leftArm.position.set(-0.45, 1.15, 0); leftArm.castShadow = true; human.add(leftArm);
+
+            const rightArm = new THREE.Mesh(armGeo, clothesMat);
+            rightArm.position.set(0.45, 1.15, 0); rightArm.castShadow = true; human.add(rightArm);
+
+            const legGeo = new THREE.BoxGeometry(0.24, 0.7, 0.24);
+            const leftLeg = new THREE.Mesh(legGeo, pantsMat);
+            leftLeg.position.set(-0.2, 0.35, 0); leftLeg.castShadow = true; human.add(leftLeg);
+
+            const rightLeg = new THREE.Mesh(legGeo, pantsMat);
+            rightLeg.position.set(0.2, 0.35, 0); rightLeg.castShadow = true; human.add(rightLeg);
+
+            const angle = Math.random() * Math.PI * 2;
+            const radius = Math.random() * 20 + 20;
+            human.position.set(camera.position.x + Math.cos(angle)*radius, 0, camera.position.z + Math.sin(angle)*radius);
+            
+            scene.add(human);
+            enemies.push(human);
+        }
+
+        for(let i=0; i<5; i++) spawnZombieEnemy();
+
+        // --- DİNAMİK KAN PARÇACIKLARI ---
+        const bloodParticles = [];
+        const bloodMat = new THREE.MeshBasicMaterial({ color: 0xb30000 });
+        const bloodGeo = new THREE.BoxGeometry(0.07, 0.07, 0.07);
+
+        function createBlood(pos) {
+            for (let i = 0; i < 12; i++) {
+                const p = new THREE.Mesh(bloodGeo, bloodMat);
+                p.position.copy(pos);
+                p.userData = {
+                    vel: new THREE.Vector3((Math.random()-0.5)*3, Math.random()*4 + 1, (Math.random()-0.5)*3),
+                    life: 0.8
+                };
+                scene.add(p);
+                bloodParticles.push(p);
+            }
+        }
+
+        // --- POINTER EVENTS TABANLI MOBİL KONTROLLER ---
+        let moveInput = { x: 0, y: 0 };
+        let lastPointerPos = { x: 0, y: 0 };
+        let isMovingCamera = false;
+        let activePointerId = null;
+
+        const joystickZone = document.getElementById('joystick-zone');
+        const joystickStick = document.getElementById('joystick-stick');
+
+        // Joystick Yönetimi
+        joystickZone.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            joystickZone.setPointerCapture(e.pointerId);
+        });
+
+        joystickZone.addEventListener('pointermove', (e) => {
+            e.stopPropagation();
+            if (!joystickZone.hasPointerCapture(e.pointerId)) return;
+
+            const rect = joystickZone.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+
+            let deltaX = e.clientX - centerX;
+            let deltaY = e.clientY - centerY;
+            const dist = Math.sqrt(deltaX*deltaX + deltaY*deltaY);
+            const maxDist = 40;
+
+            if (dist > maxDist) {
+                deltaX = (deltaX / dist) * maxDist;
+                deltaY = (deltaY / dist) * maxDist;
+            }
+
+            joystickStick.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
+            moveInput.x = deltaX / maxDist; moveInput.y = deltaY / maxDist;
+        });
+
+        const stopJoystick = (e) => {
+            e.stopPropagation();
+            try { joystickZone.releasePointerCapture(e.pointerId); } catch(err){}
+            joystickStick.style.transform = `translate(0px, 0px)`;
+            moveInput.x = 0; moveInput.y = 0;
+        };
+        joystickZone.addEventListener('pointerup', stopJoystick);
+        joystickZone.addEventListener('pointercancel', stopJoystick);
+
+        // Ekran Bakış Alanı ve Ateş Etme
+        window.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('#joystick-zone') || e.target.closest('#weapon-select')) return;
+            
+            if (!isMovingCamera) {
+                isMovingCamera = true;
+                activePointerId = e.pointerId;
+                lastPointerPos.x = e.clientX;
+                lastPointerPos.y = e.clientY;
+                shoot();
+            }
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (!isMovingCamera || e.pointerId !== activePointerId) return;
+
+            const deltaX = e.clientX - lastPointerPos.x;
+            const deltaY = e.clientY - lastPointerPos.y;
+
+            camera.rotation.y -= deltaX * SENSITIVITY;
+            camera.rotation.x -= deltaY * SENSITIVITY;
+            camera.rotation.x = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, camera.rotation.x));
+
+            lastPointerPos.x = e.clientX;
+            lastPointerPos.y = e.clientY;
+        });
+
+        const stopCamera = (e) => {
+            if (e.pointerId === activePointerId) {
+                isMovingCamera = false;
+                activePointerId = null;
+            }
+        };
+        window.addEventListener('pointerup', stopCamera);
+        window.addEventListener('pointercancel', stopCamera);
+
+        // --- RAYCAST ATEŞ SİSTEMİ ---
+        const raycaster = new THREE.Raycaster();
+        const center = new THREE.Vector2(0, 0);
+        let gunRecoil = 0;
+
+        function shoot() {
+            if(isReloading) return;
+
+            if(currentWpn.name !== "knife") {
+                if(currentWpn.ammo <= 0) {
+                    reloadWeapon();
+                    return;
+                }
+                currentWpn.ammo--;
+                document.getElementById('ammo-val').innerText = currentWpn.ammo;
+            }
+
+            gunRecoil = currentWpn.recoil;
+            raycaster.setFromCamera(center, camera);
+            raycaster.far = currentWpn.range;
+            
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+                const intersects = raycaster.intersectObjects(enemy.children);
+                
+                if (intersects.length > 0) {
+                    createBlood(intersects[0].point);
+                    enemy.userData.hp -= currentWpn.damage;
+
+                    if(enemy.userData.hp <= 0) {
+                        scene.remove(enemy);
+                        enemies.splice(i, 1);
+                        score++;
+                        document.getElementById('score').innerText = score;
+                        setTimeout(spawnZombieEnemy, 1000);
+                    }
+                    break;
+                }
+            }
+        }
+
+        function reloadWeapon() {
+            if(currentWpn.name === "knife" || currentWpn.reserve <= 0 || currentWpn.ammo === currentWpn.maxAmmo) return;
+            isReloading = true;
+            document.getElementById('ammo-val').innerText = "R-LD";
+
+            setTimeout(() => {
+                const neededAmmo = currentWpn.maxAmmo - currentWpn.ammo;
+                const reloadAmount = Math.min(neededAmmo, currentWpn.reserve);
+                
+                currentWpn.ammo += reloadAmount;
+                currentWpn.reserve -= reloadAmount;
+
+                document.getElementById('ammo-val').innerText = currentWpn.ammo;
+                document.getElementById('reserve-val').innerText = currentWpn.reserve;
+                isReloading = false;
+            }, 1800);
+        }
+
+        // --- ANA OYUN DÖNGÜSÜ ---
+        const clock = new THREE.Clock();
+        const speed = 7.0;
+        const flashElement = document.getElementById('damage-flash');
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            // Karakter Hareketi
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            forward.y = 0; right.y = 0; forward.normalize(); right.normalize();
+
+            if (Math.abs(moveInput.x) > 0.05 || Math.abs(moveInput.y) > 0.05) {
+                camera.position.addScaledVector(forward, -moveInput.y * speed * delta);
+                camera.position.addScaledVector(right, moveInput.x * speed * delta);
+            }
+            camera.position.y = 1.7;
+
+            // Silah Pozisyon Takibi ve Geri Tepme Efekti
+            gunRecoil += (0 - gunRecoil) * 0.15;
+            gunGroup.position.copy(camera.position);
+            gunGroup.rotation.copy(camera.rotation);
+            gunGroup.translateZ(-0.45 + gunRecoil);
+            gunGroup.translateX(0.18); gunGroup.translateY(-0.2);
+
+            if (parseFloat(flashElement.style.opacity) > 0) {
+                flashElement.style.opacity = Math.max(0, parseFloat(flashElement.style.opacity) - delta * 4);
+            }
+
+            // Düşman Yapay Zekası Takibi ve Hasar Algılama
+            for(let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+                enemy.lookAt(camera.position.x, enemy.position.y, camera.position.z);
+                
+                const dir = new THREE.Vector3();
+                enemy.getWorldDirection(dir);
+                enemy.position.addScaledVector(dir, enemy.userData.speed * delta);
+
+                const dist = enemy.position.distanceTo(camera.position);
+                if(dist < 1.8) {
+                    playerHP -= 15 * delta;
+                    document.getElementById('hp-val').innerText = Math.max(0, Math.floor(playerHP));
+                    flashElement.style.opacity = "0.4";
+                    
+                    if(playerHP <= 0) {
+                        alert("ÖLDÜN! Toplam Skorun: " + score);
+                        playerHP = 100; score = 0;
+                        document.getElementById('hp-val').innerText = 100;
+                        document.getElementById('score').innerText = 0;
+                        camera.position.set(0, 1.7, 0);
+                        camera.rotation.set(0,0,0);
+                        enemies.forEach(e => {
+                            const angle = Math.random() * Math.PI * 2;
+                            e.position.set(Math.cos(angle)*20, 0, Math.sin(angle)*20 - 10);
+                            e.userData.hp = 100;
+                        });
+                    }
+                }
+            }
+
+            // Kan Efektleri Fizik Güncellemesi
+            for (let i = bloodParticles.length - 1; i >= 0; i--) {
+                const p = bloodParticles[i]; p.userData.life -= delta;
+                if (p.userData.life <= 0) { scene.remove(p); bloodParticles.splice(i, 1); } 
+                else {
+                    p.userData.vel.y -= 9.8 * delta;
+                    p.position.addScaledVector(p.userData.vel, delta);
+                    if (p.position.y < 0.04) { p.position.y = 0.04; p.userData.vel.set(0,0,0); }
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.addEventListener('keydown', (e) => { if(e.key.toLowerCase() === 'r') reloadWeapon(); });
+
+        animate();
+    </script>
+</body>
+</html>
